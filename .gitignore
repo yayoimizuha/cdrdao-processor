@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# キャッシュ
+cache/
+.cache/
+out/
+
+# 環境変数・認証情報
+.env
+minc_cookies.txt
+
+# ブラウザプロファイル
+user_data_dir/
+
+# ツール
+.ruff_cache/
+.pytest_cache/
+.idea/

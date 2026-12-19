@@ -14,9 +14,48 @@ COLUMNS = ["No", "Release Name", "Group", "Label", "Release Date", "Release Type
            "Disc Order", "Track Number", "Track Name", "Singer", "Lyricist", "Composer", "Arranger"]
 KEY_COLUMNS = ["Disc Number", "Disc Order", "Track Number"]
 
+# The source pages below currently expose broken CD metadata.  Keep these
+# exclusions so an already-known bad key is removed before deduplication.
+KNOWN_INVALID_RELEASE_ROWS = {
+    ("℃OMPLETE SINGLE COLLECTION", "【初回生産限定盤B】", "EPCE-7332", "4"),
+    ("BEYOOOOO2NDS", "【初回生産限定盤】", "EPCE-7705", "3"),
+}
+
 
 def _str(value):
     return "" if value is None else str(value).strip()
+
+
+def _manual_exclusion_key(row):
+    return (
+        _str(row["Release Name"]),
+        _str(row["Edition"]),
+        _str(row["Disc Number"]),
+        _str(row["Disc Order"]),
+    )
+
+
+def remove_known_invalid_rows(sheet, col):
+    rows_to_remove = []
+    for i in range(2, sheet.max_row + 1):
+        row_key = (
+            _str(sheet.cell(row=i, column=col["Release Name"]).value),
+            _str(sheet.cell(row=i, column=col["Edition"]).value),
+            _str(sheet.cell(row=i, column=col["Disc Number"]).value),
+            _str(sheet.cell(row=i, column=col["Disc Order"]).value),
+        )
+        if row_key in KNOWN_INVALID_RELEASE_ROWS:
+            rows_to_remove.append(i)
+
+    ranges = []
+    for row_number in rows_to_remove:
+        if ranges and row_number == ranges[-1][1] + 1:
+            ranges[-1] = (ranges[-1][0], row_number)
+        else:
+            ranges.append((row_number, row_number))
+    for start, end in reversed(ranges):
+        sheet.delete_rows(start, end - start + 1)
+    return len(rows_to_remove)
 
 
 def save_excel(rows):
@@ -32,6 +71,10 @@ def save_excel(rows):
         sheet.cell(row=1, column=i, value=header)
 
     col = {header: i for i, header in enumerate(headers, start=1)}
+    removed = remove_known_invalid_rows(sheet, col)
+    if removed:
+        print(f"Removed {removed} known-invalid rows from {OUTPUT_XLSX}.")
+
     existing_rows = defaultdict(deque)
     for i in range(2, sheet.max_row + 1):
         key = tuple(_str(sheet.cell(row=i, column=col[header]).value) for header in KEY_COLUMNS)
@@ -40,6 +83,15 @@ def save_excel(rows):
 
     appended = 0
     for row in rows:
+        if _manual_exclusion_key(row) in KNOWN_INVALID_RELEASE_ROWS:
+            print(
+                f"[Warning] Skipping known-invalid source row "
+                f"(Release={row['Release Name']!r}, Edition={row['Edition']!r}, "
+                f"Disc={row['Disc Number']!r}, Disc Order={row['Disc Order']!r}).",
+                file=sys.stderr,
+            )
+            continue
+
         key = tuple(_str(row[header]) for header in KEY_COLUMNS)
         if existing_rows[key]:
             excel_row = existing_rows[key].popleft()
@@ -78,7 +130,8 @@ def main():
             print(f"\n=== {year} Releases ===")
             year_json = requests.get(f"{domain}/json/{version_dir}/{year}_releases.json").json()
             for release in year_json["items"]:
-                if "single" not in release["category"] and "album" not in release["category"]:
+                release_type = next((t for t in ("single", "album", "ep") if t in release["category"]), None)
+                if release_type is None:
                     continue
                 print([release["category"], release["title"], release["link"].split("/")[2]])
                 if release["link"] in seen_release_links:
@@ -91,7 +144,6 @@ def main():
                     "div.ReleaseHead__mainDetails > dl:nth-of-type(1) dd").text.strip()
                 release_date = datetime.strptime(release_date_string, "%Y.%m.%d")
                 label = detail_page.select_one("div.ReleaseHead__mainDetails > dl:nth-of-type(2) dd").text.strip()
-                release_type = "single" if "single" in release["category"] else "album"
                 release_rows = []
                 for release_edition in detail_page.select("div.ReleaseEdition"):
                     edition = edition[0].text.strip() if (
